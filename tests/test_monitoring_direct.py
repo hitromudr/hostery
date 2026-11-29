@@ -694,6 +694,15 @@ def test_check_server_hitro_reports_ssh_fail_without_polling_mirror_when_real_hi
     assert service_cmds == []
 
 
+def test_hitro_dedicated_access_ip_is_recognized_as_hitro_target():
+    assert m.HITRO_ACCESS_HOST == "185.250.46.9"
+    assert m._is_hitro_target("HITRO", {"host": "185.250.46.9"}) is True
+    assert m._is_hitro_target("CUSTOM_HITRO", {"host": "185.250.46.9"}) is True
+    assert m._target_dest_for_jump(
+        "HITRO", {"host": "185.250.46.9"}, "MAC", {"host": "77.232.37.210"}
+    ) == ("192.168.6.37", 22)
+
+
 def test_dual_stack_node_splits_direct_into_v4_and_v6_and_includes_ip_in_error(monkeypatch):
     probed_hosts = []
 

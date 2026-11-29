@@ -260,6 +260,8 @@ DEFAULT_FALLBACK_JUMPS = (
     "MAC",
 )
 HITRO_PUBLIC_HOST = "185.250.47.112"
+HITRO_ACCESS_HOST = "185.250.46.9"
+HITRO_PUBLIC_HOSTS = (HITRO_PUBLIC_HOST, HITRO_ACCESS_HOST)
 HITRO_REAL_TUN_HOST = "192.168.6.37"
 MAC_PUBLIC_HOST = "77.232.37.210"
 JUMP_NEG_TTL = 180.0
@@ -277,7 +279,7 @@ def _is_hitro_target(server_name, server_cfg):
     if (server_cfg or {}).get("reject_bastion_mirror"):
         return True
     return server_name == "HITRO" or (
-        server_name != "MAC" and (server_cfg or {}).get("host") == HITRO_PUBLIC_HOST
+        server_name != "MAC" and (server_cfg or {}).get("host") in HITRO_PUBLIC_HOSTS
     )
 
 

@@ -801,6 +801,11 @@ def test_status_api_exposes_ipv6_and_migrates_legacy_direct_rows(tmp_path, monke
     assert srv["services"]["direct-v4"]["status"] == "warning"
     assert srv["services"]["direct-v6"]["status"] == "unknown"
 
+    conn2 = m.get_db()
+    m.migrate_direct_v4_checks(conn2, {"servers": {"AEZA": aeza_cfg}})
+    assert conn2.in_transaction is False
+    conn2.close()
+
 
 def test_config_validates_ipv6_field():
     import config_api

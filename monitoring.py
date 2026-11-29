@@ -1413,13 +1413,22 @@ def migrate_direct_v4_checks(conn, config):
     if not dual_stack:
         return
     placeholders = ",".join("?" for _ in dual_stack)
-    cur = conn.execute(
+    has_legacy = conn.execute(
+        f"SELECT 1 FROM checks WHERE service='direct' AND server IN ({placeholders}) LIMIT 1",
+        dual_stack,
+    ).fetchone()
+    if not has_legacy:
+        return
+    conn.execute(
         f"UPDATE OR IGNORE checks SET service='direct-v4' "
         f"WHERE service='direct' AND server IN ({placeholders})",
         dual_stack,
     )
-    if cur.rowcount:
-        conn.commit()
+    conn.execute(
+        f"DELETE FROM checks WHERE service='direct' AND server IN ({placeholders})",
+        dual_stack,
+    )
+    conn.commit()
 
 
 # --- API Routes ---

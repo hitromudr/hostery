@@ -97,6 +97,7 @@ Configuration lives in `config/config.json`. The annotated example is at `config
 | Key | Description |
 |---|---|
 | `host` | Hostname or IP |
+| `ipv6` | Optional IPv6 address: shown on the right side of the card header (opposite `host`), and when `direct_check` / `fallback_jump` is enabled splits direct reachability into `direct-v4` and `direct-v6` |
 | `user` | SSH login user |
 | `key` | Path to private key (e.g. `~/.ssh/id_rsa`) |
 | `cockpit_url` | Optional Cockpit URL override; auto-detected if blank |

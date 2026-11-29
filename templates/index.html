@@ -469,9 +469,26 @@
             }
             .server-card .server-header {
                 display: flex;
+                flex-direction: column;
+                gap: 2px;
+                margin-bottom: 6px;
+            }
+            .server-card .server-header-top {
+                display: flex;
                 justify-content: space-between;
                 align-items: center;
-                margin-bottom: 6px;
+                gap: 8px;
+            }
+            .server-card .server-header-controls {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+            .server-card .server-header-ips {
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+                gap: 8px;
             }
             .server-card .server-name {
                 font-size: 1.1rem;
@@ -480,6 +497,11 @@
             .server-card .server-ip {
                 font-size: 0.75rem;
                 color: var(--text-muted);
+            }
+            .server-card .server-ipv6 {
+                font-size: 0.75rem;
+                color: var(--text-muted);
+                text-align: right;
             }
             /* "Hide IPs" screenshot mode: addresses become solid bars, Settings
                fields are blurred. Wrapping is done by static/js/privacy.js. */
@@ -908,7 +930,8 @@
                 padding: 12px;
             }
             .server-card.compact .server-name { font-size: 0.9rem; }
-            .server-card.compact .server-ip { font-size: 0.65rem; }
+            .server-card.compact .server-ip,
+            .server-card.compact .server-ipv6 { font-size: 0.65rem; }
             .server-card.compact .uptime-bar { height: 16px; }
             .server-card.compact .uptime-block { min-height: 16px; }
             .server-card.compact .svc-grid { gap: 4px; }

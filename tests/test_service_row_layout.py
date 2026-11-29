@@ -32,3 +32,14 @@ def test_timing_never_wraps_or_shrinks():
 
 def test_full_name_leads_the_tooltip():
     assert "const tipParts = [svc, labels[st] || st];" in JS
+
+
+def test_server_header_places_ipv6_on_the_right_opposite_ipv4():
+    ips_rule = _rule(".server-card .server-header-ips")
+    assert ips_rule["display"] == "flex"
+    assert ips_rule["justify-content"] == "space-between"
+    v6_rule = _rule(".server-card .server-ipv6")
+    assert v6_rule["text-align"] == "right"
+    assert 's.ipv6 ? `<div class="server-ipv6">${s.ipv6}</div>` : ""' in JS
+    assert ".flatMap((s) => [s.host, s.ipv6])" in JS
+

@@ -694,4 +694,121 @@ def test_check_server_hitro_reports_ssh_fail_without_polling_mirror_when_real_hi
     assert service_cmds == []
 
 
+def test_dual_stack_node_splits_direct_into_v4_and_v6_and_includes_ip_in_error(monkeypatch):
+    probed_hosts = []
+
+    def probe(server_cfg, timeout):
+        probed_hosts.append(server_cfg["host"])
+        if server_cfg["host"] == "89.22.236.42":
+            raise TimeoutError("timed out")
+
+    seen_connect = []
+
+    def connect(name, server_cfg, config):
+        seen_connect.append((server_cfg["host"], server_cfg.get("jump")))
+        return _Client()
+
+    monkeypatch.setattr(m, "probe_direct", probe)
+    monkeypatch.setattr(m, "_get_ssh_client", connect)
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+
+    aeza_cfg = {
+        "host": "89.22.236.42",
+        "ipv6": "2a0b:4140:e996::2",
+        "user": "dms",
+        "direct_check": True,
+        "fallback_jump": "STOCK",
+        "disk_check": False,
+    }
+    assert m.direct_check_names(aeza_cfg) == ["direct-v4", "direct-v6"]
+    results = m.check_server("AEZA", aeza_cfg, {"ssh_timeout": 1, "servers": {"STOCK": {}}})
+    by_name = {r[0]: r for r in results}
+    assert probed_hosts == ["89.22.236.42", "2a0b:4140:e996::2"]
+    assert by_name["direct-v4"][1] == "warning"
+    assert "89.22.236.42" in by_name["direct-v4"][2]
+    assert by_name["direct-v6"][1] == "ok"
+    assert by_name["ssh"][1] == "ok"
+    # v4 failed but v6 direct probe answered: SSH connects over v6 directly without jump
+    assert seen_connect == [("2a0b:4140:e996::2", None)]
+
+
+def test_dual_stack_node_uses_fallback_jump_when_both_v4_and_v6_fail(monkeypatch):
+    def probe(server_cfg, timeout):
+        raise TimeoutError("timed out")
+
+    seen_connect = []
+
+    def connect(name, server_cfg, config):
+        seen_connect.append((server_cfg["host"], server_cfg.get("jump")))
+        return _Client()
+
+    monkeypatch.setattr(m, "probe_direct", probe)
+    monkeypatch.setattr(m, "_get_ssh_client", connect)
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+
+    aeza_cfg = {
+        "host": "89.22.236.42",
+        "ipv6": "2a0b:4140:e996::2",
+        "user": "dms",
+        "direct_check": True,
+        "fallback_jump": "STOCK",
+        "disk_check": False,
+    }
+    results = m.check_server("AEZA", aeza_cfg, {"ssh_timeout": 1, "servers": {"STOCK": {}}})
+    by_name = {r[0]: r for r in results}
+    assert by_name["direct-v4"][1] == "warning"
+    assert "89.22.236.42" in by_name["direct-v4"][2]
+    assert by_name["direct-v6"][1] == "warning"
+    assert "2a0b:4140:e996::2" in by_name["direct-v6"][2]
+    assert by_name["ssh"][1] == "ok"
+    assert seen_connect == [("89.22.236.42", "STOCK")]
+
+
+def test_status_api_exposes_ipv6_and_migrates_legacy_direct_rows(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from flask import Flask
+
+    db_path = tmp_path / "mon.db"
+    monkeypatch.setattr(m, "DB_PATH", db_path)
+    aeza_cfg = {
+        "host": "89.22.236.42",
+        "ipv6": "2a0b:4140:e996::2",
+        "user": "dms",
+        "direct_check": True,
+        "fallback_jump": "STOCK",
+        "disk_check": False,
+        "alerts": False,
+    }
+    monkeypatch.setattr(m, "load_config", lambda: {
+        "check_interval": 300,
+        "servers": {"AEZA": aeza_cfg},
+    })
+    m.init_db()
+    conn = m.get_db()
+    ts_old = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO checks (timestamp, server, service, status, response_time_ms, error_msg) "
+        "VALUES (?, 'AEZA', 'direct', 'warning', 5600, 'not reachable directly: timed out')",
+        (ts_old,),
+    )
+    conn.commit()
+    conn.close()
+
+    with Flask(__name__).test_request_context("/"):
+        srv = m.monitoring_status().get_json()["servers"]["AEZA"]
+    assert srv["host"] == "89.22.236.42"
+    assert srv["ipv6"] == "2a0b:4140:e996::2"
+    assert srv["services"]["direct-v4"]["status"] == "warning"
+    assert srv["services"]["direct-v6"]["status"] == "unknown"
+
+
+def test_config_validates_ipv6_field():
+    import config_api
+    bad = {"servers": {"A": {"host": "1.2.3.4", "ipv6": 123, "user": "u"}}}
+    assert config_api.validate_config(bad) == ["A: ipv6 must be a string"]
+    ok = {"servers": {"A": {"host": "1.2.3.4", "ipv6": "2a0b:4140:e996::2", "user": "u"}}}
+    assert config_api.validate_config(ok) == []
+
+
+
 

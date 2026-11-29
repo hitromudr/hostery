@@ -280,7 +280,11 @@ function renderMonServers(data) {
   const servers = data.servers || {};
   const names = applyServerOrder(Object.keys(servers));
   if (window.hosteryPrivacy) {
-    window.hosteryPrivacy.registerHosts(Object.values(servers).map((s) => s.host));
+    window.hosteryPrivacy.registerHosts(
+      Object.values(servers)
+        .flatMap((s) => [s.host, s.ipv6])
+        .filter(Boolean),
+    );
   }
 
   if (!names.length) {
@@ -345,20 +349,23 @@ function renderMonServers(data) {
              ondragstart="monDragStart(event)" ondragover="monDragOver(event)"
              ondragleave="monDragLeave(event)" ondrop="monDrop(event)" ondragend="monDragEnd(event)">
           <div class="server-header${compactView ? " server-header-toggle" : ""}" onmousedown="monArmDrag(event)"${headerToggle}>
-            <div>
+            <div class="server-header-top">
               <div class="server-name">${name}${badges}</div>
-              <div class="server-ip">${s.host || ""}</div>
+              <div class="server-header-controls">
+                <div id="cockpit-${name}" class="cockpit-ctl">${_cockpitCache[name] || ""}</div>
+                <span style="font-size: 0.85rem; font-weight: bold; color: ${uptimeColor};">${s.uptime_30d}%</span>
+                <span class="mon-help" tabindex="0"><i class="fa-solid fa-circle-info"></i><span class="mon-help-pop">
+                  <b>${s.uptime_30d}% — аптайм за 30 дней</b><br>
+                  Доля успешных проверок <b>по всем сервисам</b> ноды (ok из ok+fail; <span class="mh-dim">warnings и off не учитываются</span>). Сейчас ${s.uptime_ok || 0}/${checks}.<br>
+                  <span class="mh-dim">Полоса ниже — последние 24 часа по всем сервисам; точка справа — состояние прямо сейчас.</span>
+                </span></span>
+                <div class="server-indicator ${indicator}"></div>
+                ${chevron}
+              </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <div id="cockpit-${name}" class="cockpit-ctl">${_cockpitCache[name] || ""}</div>
-              <span style="font-size: 0.85rem; font-weight: bold; color: ${uptimeColor};">${s.uptime_30d}%</span>
-              <span class="mon-help" tabindex="0"><i class="fa-solid fa-circle-info"></i><span class="mon-help-pop">
-                <b>${s.uptime_30d}% — аптайм за 30 дней</b><br>
-                Доля успешных проверок <b>по всем сервисам</b> ноды (ok из ok+fail; <span class="mh-dim">warnings и off не учитываются</span>). Сейчас ${s.uptime_ok || 0}/${checks}.<br>
-                <span class="mh-dim">Полоса ниже — последние 24 часа по всем сервисам; точка справа — состояние прямо сейчас.</span>
-              </span></span>
-              <div class="server-indicator ${indicator}"></div>
-              ${chevron}
+            <div class="server-header-ips">
+              <div class="server-ip">${s.host || ""}</div>
+              ${s.ipv6 ? `<div class="server-ipv6">${s.ipv6}</div>` : ""}
             </div>
           </div>
           <div class="uptime-bar" id="bar-${name}">

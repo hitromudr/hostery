@@ -85,11 +85,24 @@ def disk_check_enabled(server_cfg):
     return DISK_CHECK_NAME not in taken
 
 
+def direct_check_names(server_cfg):
+    """Return direct check service names for a server config.
+
+    A dual-stack node (with `ipv6` set) gets two rows — `direct-v4` and
+    `direct-v6` — so direct reachability over IPv4 and IPv6 is visible
+    separately. Single-stack nodes keep `direct`.
+    """
+    if not ((server_cfg or {}).get("direct_check") or (server_cfg or {}).get("fallback_jump")):
+        return []
+    if ((server_cfg or {}).get("ipv6") or "").strip():
+        return ["direct-v4", "direct-v6"]
+    return ["direct"]
+
+
 def configured_services(server_cfg):
     """Return all check names currently configured for a server."""
     custom_names = [c["name"] for c in server_cfg.get("custom_checks", []) if "name" in c]
-    direct_names = (["direct"] if server_cfg.get("direct_check")
-                    or server_cfg.get("fallback_jump") else [])
+    direct_names = direct_check_names(server_cfg)
     disk_names = [DISK_CHECK_NAME] if disk_check_enabled(server_cfg) else []
     return (["ssh"] + direct_names + disk_names
             + service_names(server_cfg.get("services", [])) + custom_names)
@@ -703,23 +716,60 @@ def check_server(server_name, server_cfg, config):
     results = []
 
     # Direct reachability next to liveness (2026-11-13). `direct_check` adds a
-    # `direct` row: the monitor opens host:ssh_port itself, no jump. A node
-    # reachable only around the block is then ssh ok + direct warning instead
-    # of plain green. `fallback_jump` routes the liveness check: directly when
-    # the probe answered, through that jump when it did not.
-    direct_row = None
+    # `direct` row (or `direct-v4` + `direct-v6` when `ipv6` is set): the
+    # monitor opens host:ssh_port itself, no jump. A node reachable only around
+    # the block is then ssh ok + direct warning instead of plain green.
+    # `fallback_jump` routes the liveness check: directly when a direct probe
+    # answered, through that jump when it did not.
+    direct_rows = []
     route_cfg = server_cfg
+    ipv6_host = (server_cfg.get("ipv6") or "").strip()
+    v4_name = "direct-v4" if ipv6_host else "direct"
+    v4_ok = False
+    v6_ok = False
     if server_cfg.get("direct_check") or server_cfg.get("fallback_jump"):
+        direct_timeout = config.get("direct_timeout", 5)
         d_start = time.time()
         try:
-            probe_direct(server_cfg, config.get("direct_timeout", 5))
-            direct_row = ("direct", "ok", None, int((time.time() - d_start) * 1000))
+            probe_direct(server_cfg, direct_timeout)
+            direct_rows.append((v4_name, "ok", None, int((time.time() - d_start) * 1000)))
+            v4_ok = True
         except Exception as e:
-            direct_row = ("direct", "warning", f"not reachable directly: {e}",
-                          int((time.time() - d_start) * 1000))
-            fallback = server_cfg.get("fallback_jump")
-            if fallback and not server_cfg.get("jump"):
-                route_cfg = dict(server_cfg, jump=fallback)
+            direct_rows.append((
+                v4_name, "warning",
+                f"not reachable directly ({server_cfg['host']}): {e}",
+                int((time.time() - d_start) * 1000),
+            ))
+        if ipv6_host:
+            d6_start = time.time()
+            v6_cfg = dict(server_cfg, host=ipv6_host)
+            try:
+                probe_direct(v6_cfg, direct_timeout)
+                direct_rows.append(("direct-v6", "ok", None, int((time.time() - d6_start) * 1000)))
+                v6_ok = True
+            except Exception as e:
+                direct_rows.append((
+                    "direct-v6", "warning",
+                    f"not reachable directly ({ipv6_host}): {e}",
+                    int((time.time() - d6_start) * 1000),
+                ))
+        if not server_cfg.get("jump"):
+            if v4_ok:
+                route_cfg = server_cfg
+            elif ipv6_host and v6_ok:
+                route_cfg = dict(server_cfg, host=ipv6_host)
+            elif server_cfg.get("fallback_jump"):
+                route_cfg = dict(server_cfg, jump=server_cfg["fallback_jump"])
+
+    def _set_direct_warning(row_name, host_label, err, ms):
+        for idx, r in enumerate(direct_rows):
+            if r[0] == row_name:
+                direct_rows[idx] = (
+                    row_name, "warning",
+                    f"not reachable directly ({host_label}): {err}",
+                    ms,
+                )
+                return
 
     start = time.time()
 
@@ -739,6 +789,20 @@ def check_server(server_name, server_cfg, config):
             last_err = e
             fallback = server_cfg.get("fallback_jump")
             if not route_cfg.get("jump"):
+                cur_host = route_cfg.get("host")
+                if ipv6_host and cur_host == ipv6_host:
+                    _set_direct_warning("direct-v6", ipv6_host, e, int((time.time() - start) * 1000))
+                else:
+                    _set_direct_warning(v4_name, server_cfg["host"], e, int((time.time() - start) * 1000))
+                    if ipv6_host and v6_ok:
+                        route_cfg = dict(server_cfg, host=ipv6_host)
+                        try:
+                            client = _get_ssh_client(server_name, route_cfg, config)
+                            break
+                        except Exception as v6_err:
+                            last_err = v6_err
+                            e = v6_err
+                            _set_direct_warning("direct-v6", ipv6_host, v6_err, int((time.time() - start) * 1000))
                 fb_jumps = []
                 if isinstance(e, BastionMirrorError) and "MAC" in config.get("servers", {}):
                     fb_jumps.append("MAC")
@@ -748,8 +812,6 @@ def check_server(server_name, server_cfg, config):
                 if fb_jumps:
                     jump_val = fb_jumps[0] if len(fb_jumps) == 1 else fb_jumps
                     route_cfg = dict(server_cfg, jump=jump_val)
-                    direct_row = ("direct", "warning", f"not reachable directly: {e}",
-                                  int((time.time() - start) * 1000))
                     try:
                         client = _get_ssh_client(server_name, route_cfg, config)
                         break
@@ -764,8 +826,8 @@ def check_server(server_name, server_cfg, config):
             # recorded as "off" so open incidents close and nothing alerts.
             logger.info(f"{server_name} is switched off: {last_err}")
             results.append(("ssh", "off", str(last_err), elapsed))
-            if direct_row:
-                results.append(("direct", "off", None, 0))
+            for d_row in direct_rows:
+                results.append((d_row[0], "off", None, 0))
             if disk_check_enabled(server_cfg):
                 results.append((DISK_CHECK_NAME, "off", None, 0))
             for entry in server_cfg.get("services", []):
@@ -777,8 +839,7 @@ def check_server(server_name, server_cfg, config):
         logger.warning(f"SSH connect failed for {server_name}: {last_err}")
         # SSH itself is down — services are unknown (can't check)
         results.append(("ssh", "fail", str(last_err), elapsed))
-        if direct_row:
-            results.append(direct_row)
+        results.extend(direct_rows)
         if disk_check_enabled(server_cfg):
             results.append((DISK_CHECK_NAME, "unknown", None, 0))
         # Resolve each entry to its service NAME — entries may be dicts in the
@@ -790,8 +851,7 @@ def check_server(server_name, server_cfg, config):
 
     elapsed_ssh = int((time.time() - start) * 1000)
     results.append(("ssh", "ok", None, elapsed_ssh))
-    if direct_row:
-        results.append(direct_row)
+    results.extend(direct_rows)
 
     # Disk usage of the fullest writable filesystem (2026-11-26, owner's rule):
     # built in rather than a per-node custom check, so every node in the fleet
@@ -1072,6 +1132,7 @@ def run_check_cycle():
                     all_results[name] = [("ssh", "fail", str(e), 0)]
 
     conn = get_db()
+    migrate_direct_v4_checks(conn, config)
 
     for server_name, results in all_results.items():
         for service, status, error, response_ms, *extra in results:
@@ -1343,6 +1404,24 @@ def _hourly_timeline(intervals_by_service, check_timestamps, now_utc, hours=24,
     return timeline
 
 
+def migrate_direct_v4_checks(conn, config):
+    """Rename legacy `direct` check rows to `direct-v4` for dual-stack servers."""
+    dual_stack = [
+        name for name, srv in ((config or {}).get("servers") or {}).items()
+        if isinstance(srv, dict) and (srv.get("ipv6") or "").strip()
+    ]
+    if not dual_stack:
+        return
+    placeholders = ",".join("?" for _ in dual_stack)
+    cur = conn.execute(
+        f"UPDATE OR IGNORE checks SET service='direct-v4' "
+        f"WHERE service='direct' AND server IN ({placeholders})",
+        dual_stack,
+    )
+    if cur.rowcount:
+        conn.commit()
+
+
 # --- API Routes ---
 
 
@@ -1356,6 +1435,7 @@ def monitoring_status():
     """
     config = load_config()
     conn = get_db()
+    migrate_direct_v4_checks(conn, config)
     now_utc = datetime.now(timezone.utc)
     day_cutoff = (now_utc - timedelta(hours=24)).isoformat()
     month_cutoff = (now_utc - timedelta(days=30)).isoformat()
@@ -1460,7 +1540,7 @@ def monitoring_status():
         else:
             srv_status = "ok"
 
-        servers[server_name] = {
+        srv_entry = {
             "status": srv_status,
             "last_check": last_check_iso,
             "response_time_ms": max_response_ms,
@@ -1471,6 +1551,10 @@ def monitoring_status():
             "uptime_timeline": uptime_timeline,
             "host": server_cfg["host"],
         }
+        ipv6_val = (server_cfg.get("ipv6") or "").strip()
+        if ipv6_val:
+            srv_entry["ipv6"] = ipv6_val
+        servers[server_name] = srv_entry
 
     conn.close()
 

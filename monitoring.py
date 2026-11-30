@@ -575,17 +575,57 @@ def _close_ssh_client(client):
             pass
 
 
+def _transport_died(client):
+    """True when an SSHClient exposes a Transport whose session is inactive."""
+    get_tr = getattr(client, "get_transport", None)
+    if not callable(get_tr):
+        return False
+    tr = get_tr()
+    if tr is None:
+        return True
+    is_act = getattr(tr, "is_active", None)
+    return callable(is_act) and not is_act()
+
+
+def _is_ssh_session_lost(exc, client=None):
+    """True when an exception during _ssh_exec means the SSH session/transport died."""
+    if client is not None and _transport_died(client):
+        return True
+    if isinstance(exc, paramiko.SSHException):
+        msg = str(exc)
+        return (
+            "SSH session not active" in msg
+            or "Session not active" in msg
+            or "No existing session" in msg
+            or "Socket is closed" in msg
+            or "Unable to open channel" in msg
+        )
+    return False
+
+
+class _MidCycleSessionLost(Exception):
+    """Raised when the SSH session drops mid-cycle and reconnect also fails."""
+
+
 def _ssh_exec(client, cmd, timeout=8):
     """Execute SSH command with retry on channel timeout."""
     try:
         _, stdout, stderr = client.exec_command(cmd, timeout=timeout)
-        return stdout.read().decode().strip()
+        out = stdout.read().decode().strip()
+        if _transport_died(client):
+            raise paramiko.SSHException("SSH session not active")
+        return out
     except Exception as e:
+        if _is_ssh_session_lost(e, client):
+            raise
         if isinstance(e, TimeoutError) or "Timeout opening channel" in str(e) or "Channel" in str(e):
             # Retry once after short delay
             time.sleep(1)
             _, stdout, stderr = client.exec_command(cmd, timeout=timeout)
-            return stdout.read().decode().strip()
+            out = stdout.read().decode().strip()
+            if _transport_died(client):
+                raise paramiko.SSHException("SSH session not active")
+            return out
         raise
 
 
@@ -855,6 +895,71 @@ def check_server(server_name, server_cfg, config):
     results.append(("ssh", "ok", None, elapsed_ssh))
     results.extend(direct_rows)
 
+    session_lost = False
+
+    def _update_result_row(row_name, new_tuple):
+        for idx, r in enumerate(results):
+            if r[0] == row_name:
+                results[idx] = new_tuple
+                return
+
+    def _reconnect_after_session_loss(loss_err):
+        nonlocal client, route_cfg, session_lost
+        _close_ssh_client(client)
+        client = None
+        fallback = server_cfg.get("fallback_jump")
+        if not route_cfg.get("jump"):
+            cur_host = route_cfg.get("host")
+            ms_now = int((time.time() - start) * 1000)
+            if ipv6_host and cur_host == ipv6_host:
+                _set_direct_warning("direct-v6", ipv6_host, loss_err, ms_now)
+                _update_result_row("direct-v6", (
+                    "direct-v6", "warning",
+                    f"not reachable directly ({ipv6_host}): {loss_err}", ms_now,
+                ))
+            else:
+                _set_direct_warning(v4_name, server_cfg["host"], loss_err, ms_now)
+                _update_result_row(v4_name, (
+                    v4_name, "warning",
+                    f"not reachable directly ({server_cfg['host']}): {loss_err}", ms_now,
+                ))
+                if ipv6_host and v6_ok:
+                    route_cfg = dict(server_cfg, host=ipv6_host)
+                    try:
+                        client = _get_ssh_client(server_name, route_cfg, config)
+                        return
+                    except Exception as v6_err:
+                        loss_err = v6_err
+                        _set_direct_warning("direct-v6", ipv6_host, v6_err, ms_now)
+                        _update_result_row("direct-v6", (
+                            "direct-v6", "warning",
+                            f"not reachable directly ({ipv6_host}): {v6_err}", ms_now,
+                        ))
+            fb_jumps = []
+            for cand in _expand_jump_names(fallback):
+                if cand not in fb_jumps:
+                    fb_jumps.append(cand)
+            if fb_jumps:
+                jump_val = fb_jumps[0] if len(fb_jumps) == 1 else fb_jumps
+                route_cfg = dict(server_cfg, jump=jump_val)
+        try:
+            client = _get_ssh_client(server_name, route_cfg, config)
+        except Exception as rec_err:
+            session_lost = True
+            _update_result_row("ssh", ("ssh", "fail", str(rec_err), int((time.time() - start) * 1000)))
+            raise _MidCycleSessionLost(str(rec_err)) from rec_err
+
+    def _exec_check_cmd(cmd, timeout=8):
+        if session_lost:
+            raise _MidCycleSessionLost("SSH session lost")
+        try:
+            return _ssh_exec(client, cmd, timeout=timeout)
+        except Exception as e:
+            if not _is_ssh_session_lost(e, client):
+                raise
+            _reconnect_after_session_loss(e)
+            return _ssh_exec(client, cmd, timeout=timeout)
+
     # Disk usage of the fullest writable filesystem (2026-11-26, owner's rule):
     # built in rather than a per-node custom check, so every node in the fleet
     # gets the same 80% / 95% thresholds. A check that cannot read the numbers
@@ -862,11 +967,13 @@ def check_server(server_name, server_cfg, config):
     if disk_check_enabled(server_cfg):
         disk_start = time.time()
         try:
-            output = _ssh_exec(client, DISK_COMMAND, timeout=10)
+            output = _exec_check_cmd(DISK_COMMAND, timeout=10)
             pct, mount = parse_disk_usage(output)
             status, error = disk_status(pct, mount)
             results.append((DISK_CHECK_NAME, status, error,
                             int((time.time() - disk_start) * 1000), pct))
+        except _MidCycleSessionLost:
+            results.append((DISK_CHECK_NAME, "unknown", None, 0))
         except Exception as e:
             results.append((DISK_CHECK_NAME, "warning", f"disk usage unknown: {e}",
                             int((time.time() - disk_start) * 1000)))
@@ -878,7 +985,7 @@ def check_server(server_name, server_cfg, config):
         try:
             ctype = check["type"]
             if ctype == "systemctl":
-                output = _ssh_exec(client, f"systemctl is-active {check['unit']} 2>/dev/null")
+                output = _exec_check_cmd(f"systemctl is-active {check['unit']} 2>/dev/null")
                 svc_elapsed = int((time.time() - svc_start) * 1000)
                 if output == "active":
                     status, error = "ok", None
@@ -889,15 +996,15 @@ def check_server(server_name, server_cfg, config):
                 else:
                     status, error = "fail", f"Service: {output or 'unknown'}"
             elif ctype == "port":
-                output = _ssh_exec(client, build_check_command(check))
+                output = _exec_check_cmd(build_check_command(check))
                 svc_elapsed = int((time.time() - svc_start) * 1000)
                 status, error = ("ok", None) if output == "listening" else ("fail", f"Port {check['port']} not listening")
             elif ctype == "docker":
-                output = _ssh_exec(client, build_check_command(check))
+                output = _exec_check_cmd(build_check_command(check))
                 svc_elapsed = int((time.time() - svc_start) * 1000)
                 status, error = ("ok", None) if output.startswith("Up") else ("fail", f"Container: {output or 'not found'}")
             elif ctype in ("interface", "wireguard"):
-                output = _ssh_exec(client, build_check_command(check))
+                output = _exec_check_cmd(build_check_command(check))
                 svc_elapsed = int((time.time() - svc_start) * 1000)
                 iface = check.get("iface", "wg0" if ctype == "wireguard" else "")
                 if "UP" in output:
@@ -907,7 +1014,7 @@ def check_server(server_name, server_cfg, config):
                 else:
                     status, error = "fail", f"{iface} not found"
             elif ctype == "http":
-                output = _ssh_exec(client, build_check_command(check))
+                output = _exec_check_cmd(build_check_command(check))
                 svc_elapsed = int((time.time() - svc_start) * 1000)
                 expect_code = str(check.get("expect_code", 200))
                 status, error = ("ok", None) if output == expect_code else ("fail", f"HTTP {output} (expected {expect_code})")
@@ -915,6 +1022,8 @@ def check_server(server_name, server_cfg, config):
                 svc_elapsed = int((time.time() - svc_start) * 1000)
                 status, error = "fail", f"Unknown check type: {ctype}"
             results.append((svc, status, error, svc_elapsed))
+        except _MidCycleSessionLost:
+            results.append((svc, "unknown", None, 0))
         except Exception as e:
             svc_elapsed = int((time.time() - svc_start) * 1000)
             results.append((svc, "fail", str(e), svc_elapsed))
@@ -929,7 +1038,7 @@ def check_server(server_name, server_cfg, config):
         description = check.get("description", "")
         svc_start = time.time()
         try:
-            output = _ssh_exec(client, command, timeout=10)
+            output = _exec_check_cmd(command, timeout=10)
             svc_elapsed = int((time.time() - svc_start) * 1000)
 
             try:
@@ -954,6 +1063,8 @@ def check_server(server_name, server_cfg, config):
                 error = f"{description}: got '{output}' (expected {expect})"
 
             results.append((name, status, error, svc_elapsed, val if output_is_int else None))
+        except _MidCycleSessionLost:
+            results.append((name, "unknown", None, 0))
         except Exception as e:
             svc_elapsed = int((time.time() - svc_start) * 1000)
             severity = check.get("severity", "warning")

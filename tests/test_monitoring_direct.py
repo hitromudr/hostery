@@ -824,5 +824,152 @@ def test_config_validates_ipv6_field():
     assert config_api.validate_config(ok) == []
 
 
+def test_check_server_mid_cycle_direct_session_drop_reconnects_via_fallback_jump(monkeypatch):
+    """Инцидент 30.11.2026 05:35:08 UTC на ROY: прямое соединение 130.49.143.223:22
+    прошло первые проверки, но на tg-proxy-tunnel транспорт оборвался посреди
+    stdout.read() (вернув b'' при is_active()=False), после чего старый код
+    прогнал оставшиеся 8 проверок по закрытой сессии ('SSH session not active'),
+    вызвав 6 down и 3 warn. Монитор обязан распознать смерть транспорта,
+    перевести direct в warning, переподключиться через fallback_jump и
+    завершить опрос всех проверок на новой сессии."""
+    seen_jumps = []
+
+    class _FakeStdout:
+        def __init__(self, data):
+            self._data = data
+
+        def read(self):
+            return self._data
+
+    class _FakeTransport:
+        def __init__(self, active=True):
+            self.active = active
+
+        def is_active(self):
+            return self.active
+
+    class _DirectThenDeadClient:
+        def __init__(self):
+            self.tr = _FakeTransport(active=True)
+
+        def get_transport(self):
+            return self.tr
+
+        def exec_command(self, cmd, timeout=8):
+            if not self.tr.active:
+                raise m.paramiko.SSHException("SSH session not active")
+            if "tg-proxy-tunnel" in cmd:
+                # Transport dies during stdout.read(), returning empty bytes
+                self.tr.active = False
+                return None, _FakeStdout(b""), None
+            return None, _FakeStdout(b"active\n"), None
+
+        def close(self):
+            self.tr.active = False
+
+    class _JumpClient:
+        def get_transport(self):
+            return _FakeTransport(active=True)
+
+        def exec_command(self, cmd, timeout=8):
+            if "df -P /" in cmd:
+                return None, _FakeStdout(b"70\n"), None
+            return None, _FakeStdout(b"active\n"), None
+
+        def close(self):
+            pass
+
+    def connect(name, server_cfg, config):
+        seen_jumps.append(server_cfg.get("jump"))
+        if server_cfg.get("jump") is None:
+            return _DirectThenDeadClient()
+        return _JumpClient()
+
+    monkeypatch.setattr(m, "probe_direct", lambda server_cfg, timeout: None)
+    monkeypatch.setattr(m, "_get_ssh_client", connect)
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+
+    roy_cfg = {
+        "host": "130.49.143.223",
+        "user": "dms",
+        "direct_check": True,
+        "fallback_jump": "TALLIN",
+        "disk_check": False,
+        "services": ["tg-translator", "tg-proxy-tunnel", "fail2ban"],
+        "custom_checks": [
+            {"name": "disk-root", "command": "df -P /", "expect": "<= 85", "severity": "critical"},
+        ],
+    }
+    results = m.check_server("ROY", roy_cfg, {"ssh_timeout": 1, "servers": {"TALLIN": {}}})
+    by_name = {r[0]: r for r in results}
+    assert seen_jumps == [None, "TALLIN"]
+    assert by_name["ssh"][1] == "ok"
+    assert by_name["direct"][1] == "warning"
+    assert "130.49.143.223" in by_name["direct"][2]
+    assert by_name["tg-translator"][1] == "ok"
+    assert by_name["tg-proxy-tunnel"][1] == "ok"
+    assert by_name["fail2ban"][1] == "ok"
+    assert by_name["disk-root"][1] == "ok"
+    assert by_name["disk-root"][4] == 70
+
+
+def test_check_server_mid_cycle_session_drop_marks_remaining_checks_unknown_when_reconnect_fails(monkeypatch):
+    """Если SSH-сессия оборвалась посреди опроса и переподключиться не удалось
+    ни напрямую, ни через fallback_jump, монитор обязан перевести ssh в fail,
+    а прерванную и все последующие проверки — в unknown, не зажигая ложные
+    fail/warning с текстом 'SSH session not active'."""
+    class _FakeStdout:
+        def __init__(self, data):
+            self._data = data
+
+        def read(self):
+            return self._data
+
+    class _FlakyClient:
+        def exec_command(self, cmd, timeout=8):
+            if "tg-translator" in cmd:
+                return None, _FakeStdout(b"active\n"), None
+            raise m.paramiko.SSHException("SSH session not active")
+
+        def close(self):
+            pass
+
+    calls = []
+
+    def connect(name, server_cfg, config):
+        calls.append(server_cfg.get("jump"))
+        if len(calls) == 1:
+            return _FlakyClient()
+        raise m.paramiko.SSHException("No existing session")
+
+    monkeypatch.setattr(m, "probe_direct", lambda server_cfg, timeout: None)
+    monkeypatch.setattr(m, "_get_ssh_client", connect)
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+
+    roy_cfg = {
+        "host": "130.49.143.223",
+        "user": "dms",
+        "direct_check": True,
+        "fallback_jump": "TALLIN",
+        "disk_check": False,
+        "services": ["tg-translator", "tg-proxy-tunnel", "fail2ban"],
+        "custom_checks": [
+            {"name": "disk-root", "command": "df -P /", "expect": "<= 85", "severity": "critical"},
+            {"name": "procs", "command": "ls /proc", "expect": "<= 1500", "severity": "warning"},
+        ],
+    }
+    results = m.check_server("ROY", roy_cfg, {"ssh_timeout": 1, "servers": {"TALLIN": {}}})
+    by_name = {r[0]: r for r in results}
+    assert calls == [None, "TALLIN"]
+    assert by_name["ssh"][1] == "fail"
+    assert by_name["direct"][1] == "warning"
+    assert by_name["tg-translator"][1] == "ok"
+    assert by_name["tg-proxy-tunnel"][1] == "unknown"
+    assert by_name["fail2ban"][1] == "unknown"
+    assert by_name["disk-root"][1] == "unknown"
+    assert by_name["procs"][1] == "unknown"
+
+
+
 
 

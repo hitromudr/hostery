@@ -591,6 +591,8 @@ def _is_ssh_session_lost(exc, client=None):
     """True when an exception during _ssh_exec means the SSH session/transport died."""
     if client is not None and _transport_died(client):
         return True
+    if isinstance(exc, (TimeoutError, EOFError, ConnectionResetError, BrokenPipeError)):
+        return True
     if isinstance(exc, paramiko.SSHException):
         msg = str(exc)
         return (
@@ -599,6 +601,7 @@ def _is_ssh_session_lost(exc, client=None):
             or "No existing session" in msg
             or "Socket is closed" in msg
             or "Unable to open channel" in msg
+            or "Timeout opening channel" in msg
         )
     return False
 
@@ -616,7 +619,7 @@ def _ssh_exec(client, cmd, timeout=8):
             raise paramiko.SSHException("SSH session not active")
         return out
     except Exception as e:
-        if _is_ssh_session_lost(e, client):
+        if _transport_died(client):
             raise
         if isinstance(e, TimeoutError) or "Timeout opening channel" in str(e) or "Channel" in str(e):
             # Retry once after short delay

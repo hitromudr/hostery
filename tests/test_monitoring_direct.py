@@ -929,7 +929,7 @@ def test_check_server_mid_cycle_session_drop_marks_remaining_checks_unknown_when
         def exec_command(self, cmd, timeout=8):
             if "tg-translator" in cmd:
                 return None, _FakeStdout(b"active\n"), None
-            raise m.paramiko.SSHException("SSH session not active")
+            raise m.paramiko.SSHException("Timeout opening channel.")
 
         def close(self):
             pass

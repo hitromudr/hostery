@@ -43,10 +43,11 @@ def service_names(services):
 
 
 DISK_CHECK_NAME = "disk"
-# Above 80% of the fullest writable filesystem is a warning (yellow, no
+# Above 85% of the fullest writable filesystem is a warning (yellow, no
 # incident, like `direct`); above 95% is a failure (red, incident, alert).
-# The owner's rule (2026-11-26) for every node in the fleet.
-DISK_WARN_PCT = 80
+# The owner's rule (2026-11-26, warning raised from 80% on 2026-12-03) for
+# every node in the fleet.
+DISK_WARN_PCT = 85
 DISK_CRIT_PCT = 95
 
 # Fullest writable filesystem, in percent, with its mount point. `-l` drops
@@ -965,7 +966,7 @@ def check_server(server_name, server_cfg, config):
 
     # Disk usage of the fullest writable filesystem (2026-11-26, owner's rule):
     # built in rather than a per-node custom check, so every node in the fleet
-    # gets the same 80% / 95% thresholds. A check that cannot read the numbers
+    # gets the same 85% / 95% thresholds. A check that cannot read the numbers
     # is a warning, not a silent green: an unreadable `df` must not look clean.
     if disk_check_enabled(server_cfg):
         disk_start = time.time()

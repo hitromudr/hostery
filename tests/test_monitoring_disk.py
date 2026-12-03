@@ -25,12 +25,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.mark.parametrize("pct,status", [
-    (0, "ok"), (50, "ok"), (79, "ok"), (80, "ok"),
-    (81, "warning"), (90, "warning"), (95, "warning"),
+    (0, "ok"), (50, "ok"), (79, "ok"), (80, "ok"), (85, "ok"),
+    (86, "warning"), (90, "warning"), (95, "warning"),
     (96, "fail"), (99, "fail"), (100, "fail"),
 ])
 def test_thresholds(pct, status):
-    """Strictly above the threshold: exactly 80 and 95 are still inside it."""
+    """Strictly above the threshold: exactly 85 and 95 are still inside it."""
     assert m.disk_status(pct, "/")[0] == status
 
 
@@ -198,7 +198,7 @@ def test_disk_warning_opens_no_incident_but_a_fail_does(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "send_telegram", lambda cfg, msg: sent.append(msg))
 
     monkeypatch.setattr(m, "check_server", lambda n, c, conf: [
-        ("ssh", "ok", None, 10), ("disk", "warning", "Disk 91% used on /, over 80%", 20, 91)])
+        ("ssh", "ok", None, 10), ("disk", "warning", "Disk 91% used on /, over 85%", 20, 91)])
     m.init_db()
     m.run_check_cycle()
     conn = m.get_db()

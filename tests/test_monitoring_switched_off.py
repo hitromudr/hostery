@@ -251,6 +251,24 @@ def test_hour_with_off_and_a_fail_run_shows_the_fail():
     assert tl[-1]["bad_seconds"] == 3000
 
 
+def test_new_calendar_hour_with_only_off_checks_is_off_even_within_60m_of_prior_check():
+    """A real check at 10:28 followed by off at 10:41 and 11:04..11:28 must not
+    bleed into the 11:00..12:00 calendar bucket and paint it green ("ok")."""
+    now = datetime(2026, 12, 3, 11, 28, tzinfo=timezone.utc)
+    rows = [
+        {"timestamp": "2026-12-03T10:28:19+00:00", "status": "fail", "error_msg": "Timeout"},
+        {"timestamp": "2026-12-03T10:41:57+00:00", "status": "off", "error_msg": "Timeout"},
+        {"timestamp": "2026-12-03T11:04:00+00:00", "status": "off", "error_msg": "Timeout"},
+        {"timestamp": "2026-12-03T11:28:40+00:00", "status": "off", "error_msg": "Timeout"},
+    ]
+    ivs = m._build_intervals(rows, now)
+    real, off = m._split_check_timestamps(rows)
+    tl = m._hourly_timeline({"ssh": ivs}, real, now, hours=24, off_timestamps=off)
+    assert tl[-1]["hour"] == "2026-12-03T11:00:00+00:00"
+    assert tl[-1]["status"] == "off"
+    assert tl[-1]["bad_seconds"] == 0
+
+
 # --- API: card status and uptime ---
 
 
@@ -327,6 +345,13 @@ process.stdout.write(JSON.stringify(vm.runInContext({json.dumps(expr)}, ctx)));
 def test_off_cell_is_grey_class_without_severity_color():
     view = _run_js('timelineCellView({status: "off", severity: 0, bad_seconds: 0})')
     assert view == {"cls": "off", "color": None}
+
+
+def test_off_service_dot_has_no_inline_severity_color():
+    color = _run_js('svcDotColor({status: "off", severity_24h: 0.06, bad_seconds_24h: 5201, worst_24h: "fail"})')
+    assert color is None
+    warn_off = _run_js('svcDotColor({status: "off", severity_24h: 1.0, bad_seconds_24h: 86400, worst_24h: "warning"})')
+    assert warn_off is None
 
 
 def test_other_cells_keep_their_drawing():

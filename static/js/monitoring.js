@@ -160,7 +160,10 @@ function timelineCellView(e) {
 }
 
 function svcDotColor(si) {
-  if (!si || typeof si.severity_24h !== "number" || si.severity_24h <= 0) return null;
+  if (!si || si.status === "off" || si.status === "unknown" || si.status === "inactive") {
+    return null;
+  }
+  if (typeof si.severity_24h !== "number" || si.severity_24h <= 0) return null;
   if (si.worst_24h === "warning" || (!si.worst_24h && si.status === "warning")) {
     return "var(--timeline-warning, #cebd69)";
   }

@@ -1437,14 +1437,19 @@ def _hourly_timeline(intervals_by_service, check_timestamps, now_utc, hours=24,
       "off" — a neutral state, not an outage. In a mixed hour the real
       checks decide, so "off" never makes an hour look better or worse.
     """
+    cur_hour_start = now_utc.replace(minute=0, second=0, microsecond=0)
+
     def mark(timestamps):
-        # Pre-bucket timestamps by hour-offset.
+        # Pre-bucket timestamps by calendar hour [hour_start, hour_end) to
+        # match the loop below. Using rolling (now_utc - ts) / 3600 would put a
+        # check from 10:35 into the 11:00..12:00 bucket at now_utc=11:25 and
+        # paint an all-"off" hour green ("ok").
         flags = [False] * hours
         for ts in timestamps:
-            delta_hours = (now_utc - ts).total_seconds() / 3600.0
-            if 0 <= delta_hours < hours:
-                idx_from_end = int(delta_hours)
-                flags[hours - 1 - idx_from_end] = True
+            ts_hour_start = ts.replace(minute=0, second=0, microsecond=0)
+            h = int(round((cur_hour_start - ts_hour_start).total_seconds() / 3600.0))
+            if 0 <= h < hours:
+                flags[hours - 1 - h] = True
         return flags
 
     has_check = mark(check_timestamps)

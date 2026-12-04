@@ -1040,19 +1040,44 @@ def check_server(server_name, server_cfg, config):
         expect = check.get("expect", "> 0")
         warn_if = check.get("warn_if")
         description = check.get("description", "")
+        # One transient miss must not turn the row red: a check that names
+        # `retry_delay` is asked again after that many seconds before the
+        # verdict stands (MAC tun6-hitro-bridge dropped once a day and came
+        # back on its own — the next cycle was already green).
+        retry_delay = float(check.get("retry_delay") or 0)
+        attempts = 2 if retry_delay > 0 else 1
         svc_start = time.time()
         try:
-            output = _exec_check_cmd(command, timeout=10)
+            last_exc = None
+            passed = False
+            output = ""
+            val = 0
+            output_is_int = False
+            for attempt in range(attempts):
+                if attempt:
+                    time.sleep(retry_delay)
+                try:
+                    output = _exec_check_cmd(command, timeout=10)
+                    last_exc = None
+                except _MidCycleSessionLost:
+                    raise
+                except Exception as e:
+                    last_exc = e
+                    continue
+
+                try:
+                    output_is_int = output.lstrip("-").isdigit()
+                    val = int(output) if output_is_int else 0
+                except (ValueError, TypeError, AttributeError):
+                    val = 0
+                    output_is_int = False
+
+                passed = _eval_expect(expect, val, output) if output_is_int else bool(output)
+                if passed:
+                    break
+            if last_exc is not None:
+                raise last_exc
             svc_elapsed = int((time.time() - svc_start) * 1000)
-
-            try:
-                val = int(output) if output.lstrip("-").isdigit() else 0
-                output_is_int = output.lstrip("-").isdigit()
-            except (ValueError, TypeError, AttributeError):
-                val = 0
-                output_is_int = False
-
-            passed = _eval_expect(expect, val, output) if output_is_int else bool(output)
 
             if passed:
                 status, error = "ok", None

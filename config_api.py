@@ -26,6 +26,15 @@ def validate_config(cfg):
             errors.append(f"{name}: direct_check must be true or false")
         if "ipv6" in srv and srv["ipv6"] is not None and not isinstance(srv["ipv6"], str):
             errors.append(f"{name}: ipv6 must be a string")
+        # A second address for the same node (wire and Wi-Fi). A string would
+        # be iterated character by character and the node would "answer" at a
+        # nonsense address.
+        alt = srv.get("alt_hosts")
+        if alt is not None:
+            if not isinstance(alt, list) or not alt or not all(
+                isinstance(x, str) and x for x in alt
+            ):
+                errors.append(f"{name}: alt_hosts must be a list of addresses")
         if "disk_check" in srv and not isinstance(srv["disk_check"], bool):
             errors.append(f"{name}: disk_check must be true or false")
         fb = srv.get("fallback_jump")

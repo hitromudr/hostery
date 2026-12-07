@@ -386,6 +386,11 @@ def _get_ssh_client(server_name, server_cfg, config):
     if key_path:
         base_connect_kwargs["key_filename"] = key_path
 
+    # A node may live at two addresses — wire and Wi-Fi. A dead first address
+    # must not mark the node dead while the other one answers: the direct path
+    # tries each address in order and keeps the first socket that opens.
+    hosts = _target_hosts(server_cfg)
+
     jump_name = server_cfg.get("jump")
     client = None
     sock = None
@@ -535,6 +540,14 @@ def _get_ssh_client(server_name, server_cfg, config):
             s.settimeout(timeout)
             s.connect((server_cfg["host"], int(server_cfg.get("ssh_port", 22))))
             sock = s
+
+        if sock is None and len(hosts) > 1 and not socks_cfg:
+            # Wire and Wi-Fi addresses of one node: the first address is not the
+            # node, the first address that answers is.
+            conn_host, sock = _pick_reachable_host(
+                hosts, int(server_cfg.get("ssh_port", 22)), timeout
+            )
+            base_connect_kwargs["hostname"] = conn_host
 
         if sock is None and (server_cfg.get("direct_check") or server_cfg.get("fallback_jump")):
             sock = _open_direct_socket(
@@ -734,7 +747,49 @@ def probe_direct(server_cfg, timeout):
     identification (such as MGTS -> HITRO:22) time out instead of passing on a
     passive server-banner read.
     """
-    host, port = server_cfg["host"], int(server_cfg.get("ssh_port", 22))
+    port = int(server_cfg.get("ssh_port", 22))
+    last = None
+    for host in _target_hosts(server_cfg):
+        try:
+            return _probe_direct_host(host, port, timeout)
+        except OSError as exc:
+            last = exc
+    raise last or OSError("no addresses to probe")
+
+
+def _target_hosts(server_cfg):
+    """The node's addresses, primary first: `host`, then `alt_hosts`.
+
+    One node may answer at two addresses (wire and Wi-Fi). They are the same
+    machine for every check; the monitor only needs one of them to answer.
+    """
+    hosts = [server_cfg["host"]]
+    alt = server_cfg.get("alt_hosts")
+    if isinstance(alt, str):
+        alt = [alt]
+    for item in alt or []:
+        if item and item not in hosts:
+            hosts.append(item)
+    return hosts
+
+
+def _pick_reachable_host(hosts, port, timeout):
+    """First address that accepts a TCP connection, with the socket kept open.
+
+    The socket is handed to paramiko, so the pick costs one connection, not
+    two. When no address answers, the last error is raised — it names a real
+    address, not the abstract node.
+    """
+    last = None
+    for host in hosts:
+        try:
+            return host, _open_direct_socket(host, port, timeout)
+        except OSError as exc:
+            last = exc
+    raise last or OSError("no addresses to try")
+
+
+def _probe_direct_host(host, port, timeout):
     with _open_direct_socket(host, port, timeout) as s:
         s.sendall(DIRECT_PROBE_CLIENT_BANNER)
         banner = s.recv(64)

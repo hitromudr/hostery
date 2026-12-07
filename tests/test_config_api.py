@@ -22,3 +22,14 @@ def test_redact_telegram_token():
     red = c.redact(cfg)
     assert red["telegram"]["bot_token"] == ""
     assert cfg["telegram"]["bot_token"] == "SECRET"  # original untouched
+
+def test_validate_alt_hosts_accepts_a_list_of_addresses():
+    cfg = {"servers": {"web": {"host": "192.168.1.232", "user": "u",
+                               "alt_hosts": ["192.168.1.233"]}}}
+    assert c.validate_config(cfg) == []
+
+def test_validate_alt_hosts_rejects_a_bare_string():
+    # A string would be iterated character by character.
+    cfg = {"servers": {"web": {"host": "h", "user": "u", "alt_hosts": "192.168.1.233"}}}
+    errs = c.validate_config(cfg)
+    assert any("alt_hosts" in e for e in errs)

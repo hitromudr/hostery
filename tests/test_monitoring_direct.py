@@ -973,3 +973,15 @@ def test_check_server_mid_cycle_session_drop_marks_remaining_checks_unknown_when
 
 
 
+
+
+def test_target_hosts_puts_the_primary_first_and_drops_duplicates():
+    assert m._target_hosts({"host": "a", "alt_hosts": ["b", "a"]}) == ["a", "b"]
+    assert m._target_hosts({"host": "a"}) == ["a"]
+    assert m._target_hosts({"host": "a", "alt_hosts": "b"}) == ["a", "b"]
+
+
+def test_probe_direct_moves_to_the_next_address_when_the_first_does_not_answer():
+    # One node, two addresses: the wire address is gone, the Wi-Fi one answers.
+    port = _banner_server(b"SSH-2.0-OpenSSH_10.0\r\n")
+    m.probe_direct({"host": "127.0.0.2", "ssh_port": port, "alt_hosts": ["127.0.0.1"]}, timeout=2)

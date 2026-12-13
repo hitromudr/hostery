@@ -1761,6 +1761,11 @@ def monitoring_status():
             "uptime_ok": ok_count,
             "uptime_timeline": uptime_timeline,
             "host": server_cfg["host"],
+            # Whether a state change here is worth ringing about. Consumers
+            # outside the app (the devops session-alerts checker) need it: a
+            # workstation with alerts:false must not page anyone, and only
+            # this flag distinguishes it from a genuine failure.
+            "alerts": alerts_enabled(config, server_name),
         }
         ipv6_val = (server_cfg.get("ipv6") or "").strip()
         if ipv6_val:

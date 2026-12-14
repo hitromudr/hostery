@@ -380,6 +380,15 @@ def test_get_ssh_client_negative_caches_failed_jump_hosts_and_continues_via_defa
     ]
 
 
+def test_default_fallback_jumps_has_no_retired_nodes():
+    """Список прыжков по умолчанию — последний эшелон, поэтому списанных узлов в нём
+    быть не должно: TALLIN снят 03.12.2026, POLKA и STOCK списаны 14.12.2026."""
+    for retired in ("TALLIN", "POLKA", "STOCK"):
+        assert retired not in m.DEFAULT_FALLBACK_JUMPS
+    assert "GESS" in m.DEFAULT_FALLBACK_JUMPS
+    assert "MAC" in m.DEFAULT_FALLBACK_JUMPS
+
+
 def test_check_server_falls_back_to_jump_when_direct_probe_ok_but_ssh_connect_fails(monkeypatch):
     """Если probe_direct прошёл (баннер получен), а следом прямое Paramiko-соединение
     было сброшено с 'No existing session', check_server обязан перейти на fallback_jump."""

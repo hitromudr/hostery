@@ -250,12 +250,9 @@ def load_config():
 # --- SSH Checks ---
 
 DEFAULT_FALLBACK_JUMPS = (
-    "TALLIN",
     "AEZA",
     "TBILISI",
     "EMMET",
-    "POLKA",
-    "STOCK",
     "GESS",
     "FINKA",
     "MAC",

@@ -380,6 +380,64 @@ def test_get_ssh_client_negative_caches_failed_jump_hosts_and_continues_via_defa
     ]
 
 
+def test_fallback_jump_list_tries_the_next_candidate_when_the_first_cannot_reach_the_target(monkeypatch):
+    """fallback_jump принимает список кандидатов: маршрут динамический — первый, кто
+    открыл канал, и обслуживает проверку. Если первый прыжок канал не открыл,
+    проверка обязана сразу пойти через следующего, а не падать."""
+    m.clear_jump_neg_cache()
+    jump_connects = []
+    target_via = []
+
+    class _FakeTransport:
+        def __init__(self, host):
+            self.host = host
+
+        def open_channel(self, kind, dest, local, timeout=None):
+            return ("chan", dest, self.host)
+
+        def set_keepalive(self, interval):
+            pass
+
+    class _FakeSSHClient:
+        def __init__(self):
+            self.host = None
+
+        def set_missing_host_key_policy(self, policy):
+            pass
+
+        def connect(self, hostname=None, username=None, key_filename=None, timeout=None, port=22, sock=None):
+            if sock is None:
+                self.host = hostname
+                jump_connects.append(hostname)
+                return
+            if sock[2] == "10.9.0.1":
+                raise m.paramiko.SSHException("channel refused by first jump")
+            target_via.append(sock[2])
+
+        def get_transport(self):
+            return _FakeTransport(self.host)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(m.paramiko, "SSHClient", _FakeSSHClient)
+    config = {
+        "ssh_timeout": 1,
+        "servers": {
+            "TARGET": {"host": "10.0.0.5", "user": "dms",
+                       "fallback_jump": ["JUMP-A", "JUMP-B"]},
+            "JUMP-A": {"host": "10.9.0.1", "user": "dms"},
+            "JUMP-B": {"host": "10.9.0.2", "user": "dms"},
+        },
+    }
+    # check_server passes fallback_jump as the jump to walk (monitoring.py:862-863).
+    route_cfg = dict(config["servers"]["TARGET"], jump=config["servers"]["TARGET"]["fallback_jump"])
+    client = m._get_ssh_client("TARGET", route_cfg, config)
+    assert client is not None
+    assert jump_connects == ["10.9.0.1", "10.9.0.2"]
+    assert target_via == ["10.9.0.2"]
+
+
 def test_default_fallback_jumps_has_no_retired_nodes():
     """Список прыжков по умолчанию — последний эшелон, поэтому списанных узлов в нём
     быть не должно: TALLIN снят 03.12.2026, POLKA и STOCK списаны 14.12.2026."""

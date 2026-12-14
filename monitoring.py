@@ -253,9 +253,11 @@ DEFAULT_FALLBACK_JUMPS = (
     "GESS",
     "MAC",
     "EMMET",
-    "TBILISI",
     "FINKA",
-    "AEZA",
+    "TBILISI",
+    "ROY",
+    "COV",
+    "VILN",
 )
 HITRO_PUBLIC_HOST = "185.250.47.112"
 HITRO_ACCESS_HOST = "185.250.46.9"

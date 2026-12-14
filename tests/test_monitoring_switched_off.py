@@ -210,7 +210,7 @@ def test_flagged_node_that_answers_reports_a_failed_service_as_usual(tmp_path, m
 
 
 def test_build_intervals_off_ends_a_fail_run():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(minute=30, second=0, microsecond=0)
     rows = [
         {"timestamp": (now - timedelta(minutes=30)).isoformat(), "status": "fail", "error_msg": "x"},
         {"timestamp": (now - timedelta(minutes=20)).isoformat(), "status": "off", "error_msg": "timed out"},
@@ -222,7 +222,7 @@ def test_build_intervals_off_ends_a_fail_run():
 
 
 def test_hour_with_only_off_checks_is_off():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(minute=30, second=0, microsecond=0)
     tl = m._hourly_timeline({}, [], now, hours=24,
                             off_timestamps=[now - timedelta(minutes=1)])
     assert tl[-1]["status"] == "off"
@@ -231,7 +231,7 @@ def test_hour_with_only_off_checks_is_off():
 
 
 def test_hour_with_off_and_ok_checks_is_ok():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(minute=30, second=0, microsecond=0)
     tl = m._hourly_timeline({}, [now - timedelta(minutes=2)], now, hours=24,
                             off_timestamps=[now - timedelta(minutes=1)])
     assert tl[-1]["status"] == "ok"
@@ -289,7 +289,7 @@ def test_status_api_reports_off_and_keeps_off_out_of_uptime(tmp_path, monkeypatc
                                "services": ["rnsd"]}},
     })
     m.init_db()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(minute=30, second=0, microsecond=0)
 
     def ts(mins_ago):
         return (now - timedelta(minutes=mins_ago)).isoformat()

@@ -250,12 +250,12 @@ def load_config():
 # --- SSH Checks ---
 
 DEFAULT_FALLBACK_JUMPS = (
-    "AEZA",
-    "TBILISI",
-    "EMMET",
     "GESS",
-    "FINKA",
     "MAC",
+    "EMMET",
+    "TBILISI",
+    "FINKA",
+    "AEZA",
 )
 HITRO_PUBLIC_HOST = "185.250.47.112"
 HITRO_ACCESS_HOST = "185.250.46.9"

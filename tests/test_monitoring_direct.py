@@ -438,13 +438,15 @@ def test_fallback_jump_list_tries_the_next_candidate_when_the_first_cannot_reach
     assert target_via == ["10.9.0.2"]
 
 
-def test_default_fallback_jumps_has_no_retired_nodes():
-    """Список прыжков по умолчанию — последний эшелон, поэтому списанных узлов в нём
-    быть не должно: TALLIN снят 03.12.2026, POLKA и STOCK списаны 14.12.2026."""
-    for retired in ("TALLIN", "POLKA", "STOCK"):
-        assert retired not in m.DEFAULT_FALLBACK_JUMPS
-    assert "GESS" in m.DEFAULT_FALLBACK_JUMPS
-    assert "MAC" in m.DEFAULT_FALLBACK_JUMPS
+def test_default_fallback_jumps_is_the_pool_of_proven_jump_hosts():
+    """Список по умолчанию — последний эшелон маршрута, поэтому в нём только узлы,
+    проверенные с ai как прыжки. Списанные (TALLIN с 03.12.2026, POLKA и STOCK
+    с 14.12.2026) и непригодные (AEZA: TCP открывается, баннер SSH не приходит)
+    в пуле отсутствуют — именно это отличает текущий пул от прежнего."""
+    assert set(m.DEFAULT_FALLBACK_JUMPS) == {
+        "GESS", "MAC", "EMMET", "FINKA", "TBILISI", "ROY", "COV", "VILN",
+    }
+    assert "AEZA" not in m.DEFAULT_FALLBACK_JUMPS
 
 
 def test_check_server_falls_back_to_jump_when_direct_probe_ok_but_ssh_connect_fails(monkeypatch):

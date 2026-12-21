@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -174,6 +175,16 @@ _scheduler_started = False
 _last_check_time = None
 _next_check_time = None
 
+# In-process cache of the /api/monitoring/status `servers` block. The 24h
+# aggregates fold every check row of every server in Python (~2.8 s CPU on
+# ai); while a check cycle's paramiko threads compete for the GIL the same
+# call stretched to 17+ s (qa measurements 2026-12-21), tripping probe
+# timeouts. The block only changes when a cycle commits or config changes,
+# so it is reused until invalidated (invalidate_status_cache).
+_STATUS_CACHE_LOCK = threading.RLock()
+_status_cache = {"key": None, "servers": None}
+_status_generation = 0
+
 
 # --- Database ---
 
@@ -237,6 +248,7 @@ def prune_old_checks(days):
     conn.execute("DELETE FROM checks WHERE timestamp < ?", (cutoff,))
     conn.commit()
     conn.close()
+    invalidate_status_cache()
 
 
 # --- Config ---
@@ -1370,6 +1382,7 @@ def run_check_cycle():
 
     close_orphaned_incidents(conn, config, timestamp)
     conn.commit()
+    invalidate_status_cache()
 
     # Prune old data
     retention = config.get("retention_days", 90)
@@ -1630,6 +1643,32 @@ def migrate_direct_v4_checks(conn, config):
         dual_stack,
     )
     conn.commit()
+    invalidate_status_cache()
+
+
+def invalidate_status_cache():
+    """Drop the cached /api/monitoring/status `servers` block.
+
+    Call after every commit that touches `checks` or `incidents`; config
+    rewrites invalidate by themselves through the config hash in the key.
+    """
+    global _status_generation
+    with _STATUS_CACHE_LOCK:
+        _status_generation += 1
+        _status_cache["key"] = None
+        _status_cache["servers"] = None
+
+
+def _status_cache_key(config):
+    """Cache key: data generation, database file and config content.
+
+    DB_PATH is part of the key so tests pointing at their own tmp database
+    never read another database's cached block.
+    """
+    config_hash = hashlib.sha256(
+        json.dumps(config, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    return (_status_generation, str(DB_PATH), config_hash)
 
 
 # --- API Routes ---
@@ -1641,9 +1680,29 @@ def monitoring_status():
 
     One SQL per server for the 24h window (replaces N+1 from earlier). All
     aggregates (current status, severity_24h, server timeline) are computed
-    in Python from a single result set.
+    in Python from a single result set and cached until the next write;
+    last_check/next_check are always read live.
     """
     config = load_config()
+    with _STATUS_CACHE_LOCK:
+        if _status_cache["key"] != _status_cache_key(config):
+            servers = _compute_status_servers(config)
+            # Re-key after the compute: a legacy `direct` migration inside it
+            # bumps the generation while this (reentrant) lock is held.
+            _status_cache["key"] = _status_cache_key(config)
+            _status_cache["servers"] = servers
+        else:
+            servers = _status_cache["servers"]
+
+    return jsonify({
+        "servers": servers,
+        "last_check": _last_check_time,
+        "next_check": _next_check_time,
+    })
+
+
+def _compute_status_servers(config):
+    """Compute the `servers` block of the status payload from the database."""
     conn = get_db()
     migrate_direct_v4_checks(conn, config)
     now_utc = datetime.now(timezone.utc)
@@ -1772,12 +1831,7 @@ def monitoring_status():
         servers[server_name] = srv_entry
 
     conn.close()
-
-    return jsonify({
-        "servers": servers,
-        "last_check": _last_check_time,
-        "next_check": _next_check_time,
-    })
+    return servers
 
 
 @monitoring_bp.route("/api/monitoring/incidents")
@@ -1944,6 +1998,7 @@ def monitoring_purge():
     conn.execute("DELETE FROM incidents")
     conn.commit()
     conn.close()
+    invalidate_status_cache()
     logger.info("Monitoring data purged")
     return jsonify({"status": "purged"})
 
@@ -1996,6 +2051,7 @@ def monitoring_mute():
     )
     conn.commit()
     conn.close()
+    invalidate_status_cache()
 
     # Save config
     with open(CONFIG_PATH, "w") as f:

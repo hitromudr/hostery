@@ -47,7 +47,9 @@ DISK_CHECK_NAME = "disk"
 # Above 85% of the fullest writable filesystem is a warning (yellow, no
 # incident, like `direct`); above 95% is a failure (red, incident, alert).
 # The owner's rule (2026-11-26, warning raised from 80% on 2026-12-03) for
-# every node in the fleet.
+# every node in the fleet. A node may override the pair in its config
+# (`disk_warn_pct`, `disk_crit_pct`): a6 and s8 live at 76-77% and cross 85%
+# on ordinary builds — warning at 90% since 2026-12-28 (owner's word).
 DISK_WARN_PCT = 85
 DISK_CRIT_PCT = 95
 
@@ -118,13 +120,34 @@ def parse_disk_usage(output):
     return int(parts[0]), (parts[1] if len(parts) > 1 else "")
 
 
-def disk_status(pct, mount):
+def disk_thresholds(server_cfg):
+    """Warning/failure percentages for this node's built-in `disk` row.
+
+    Fleet defaults are 85/95; a node may name its own pair in the config
+    (`disk_warn_pct`, `disk_crit_pct`, validated by config_api). A value that
+    is not a whole percent, or a warning not below the failure line, falls
+    back to the fleet pair: a bad entry must not take the row off.
+    """
+    cfg = server_cfg or {}
+
+    def pct(key, default):
+        v = cfg.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and 0 < v < 100:
+            return v
+        return default
+
+    warn = pct("disk_warn_pct", DISK_WARN_PCT)
+    crit = pct("disk_crit_pct", DISK_CRIT_PCT)
+    return (warn, crit) if warn < crit else (DISK_WARN_PCT, DISK_CRIT_PCT)
+
+
+def disk_status(pct, mount, warn_pct=DISK_WARN_PCT, crit_pct=DISK_CRIT_PCT):
     """Map used percent of the fullest filesystem to (status, error)."""
     where = f" on {mount}" if mount else ""
-    if pct > DISK_CRIT_PCT:
-        return "fail", f"Disk {pct}% used{where}, over {DISK_CRIT_PCT}%"
-    if pct > DISK_WARN_PCT:
-        return "warning", f"Disk {pct}% used{where}, over {DISK_WARN_PCT}%"
+    if pct > crit_pct:
+        return "fail", f"Disk {pct}% used{where}, over {crit_pct}%"
+    if pct > warn_pct:
+        return "warning", f"Disk {pct}% used{where}, over {warn_pct}%"
     return "ok", None
 
 
@@ -1032,14 +1055,16 @@ def check_server(server_name, server_cfg, config):
 
     # Disk usage of the fullest writable filesystem (2026-11-26, owner's rule):
     # built in rather than a per-node custom check, so every node in the fleet
-    # gets the same 85% / 95% thresholds. A check that cannot read the numbers
+    # gets the same 85% / 95% thresholds; a node may override the pair in its
+    # config (disk_thresholds). A check that cannot read the numbers
     # is a warning, not a silent green: an unreadable `df` must not look clean.
     if disk_check_enabled(server_cfg):
         disk_start = time.time()
         try:
             output = _exec_check_cmd(DISK_COMMAND, timeout=10)
             pct, mount = parse_disk_usage(output)
-            status, error = disk_status(pct, mount)
+            warn_pct, crit_pct = disk_thresholds(server_cfg)
+            status, error = disk_status(pct, mount, warn_pct, crit_pct)
             results.append((DISK_CHECK_NAME, status, error,
                             int((time.time() - disk_start) * 1000), pct))
         except _MidCycleSessionLost:

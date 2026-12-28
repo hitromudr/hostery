@@ -37,6 +37,19 @@ def validate_config(cfg):
                 errors.append(f"{name}: alt_hosts must be a list of addresses")
         if "disk_check" in srv and not isinstance(srv["disk_check"], bool):
             errors.append(f"{name}: disk_check must be true or false")
+        # Per-node disk thresholds (disk_thresholds in monitoring.py): whole
+        # percents, the warning line strictly below the failure line.
+        for key in ("disk_warn_pct", "disk_crit_pct"):
+            if key in srv:
+                v = srv[key]
+                if isinstance(v, bool) or not isinstance(v, int) or not 0 < v < 100:
+                    errors.append(f"{name}: {key} must be a whole percent from 1 to 99")
+        warn_v = srv.get("disk_warn_pct", monitoring.DISK_WARN_PCT)
+        crit_v = srv.get("disk_crit_pct", monitoring.DISK_CRIT_PCT)
+        if (isinstance(warn_v, int) and not isinstance(warn_v, bool)
+                and isinstance(crit_v, int) and not isinstance(crit_v, bool)
+                and 0 < warn_v < 100 and 0 < crit_v < 100 and warn_v >= crit_v):
+            errors.append(f"{name}: disk_warn_pct must be below disk_crit_pct")
         fb = srv.get("fallback_jump")
         if fb is not None:
             fb_items = fb if isinstance(fb, list) else [fb]

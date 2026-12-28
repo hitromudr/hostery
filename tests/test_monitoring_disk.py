@@ -159,6 +159,65 @@ def test_check_server_over_95_is_a_fail(monkeypatch):
     assert "/home" in results["disk"][2]
 
 
+# --- per-node thresholds (owner's word 2026-12-28: a6 and s8 warn at 90%) ---
+
+
+def test_disk_thresholds_default_to_the_fleet_pair():
+    assert m.disk_thresholds({"host": "h"}) == (m.DISK_WARN_PCT, m.DISK_CRIT_PCT)
+    assert m.disk_thresholds(None) == (m.DISK_WARN_PCT, m.DISK_CRIT_PCT)
+
+
+def test_a_node_may_raise_its_warning_line():
+    """86% on a6 warned at the 85% fleet line; at 90% it is still inside."""
+    srv = {"host": "h", "disk_warn_pct": 90}
+    assert m.disk_thresholds(srv) == (90, 95)
+    assert m.disk_status(86, "/", *m.disk_thresholds(srv)) == ("ok", None)
+    assert m.disk_status(90, "/", *m.disk_thresholds(srv)) == ("ok", None)
+    status, error = m.disk_status(91, "/", *m.disk_thresholds(srv))
+    assert status == "warning" and "over 90%" in error
+    assert m.disk_status(96, "/", *m.disk_thresholds(srv))[0] == "fail"
+
+
+def test_a_node_threshold_does_not_leak_to_another_node(monkeypatch):
+    _fake_ssh(monkeypatch, "86 /")
+    raised = {"host": "x", "user": "y", "disk_warn_pct": 90}
+    results = {r[0]: r for r in m.check_server("S", raised, {"servers": {}})}
+    assert results["disk"][1] == "ok"
+    plain = {"host": "x", "user": "y"}
+    results = {r[0]: r for r in m.check_server("S", plain, {"servers": {}})}
+    assert results["disk"][1] == "warning"
+
+
+@pytest.mark.parametrize("bad", [
+    {"disk_warn_pct": "90"}, {"disk_warn_pct": True}, {"disk_warn_pct": 0},
+    {"disk_warn_pct": 100}, {"disk_warn_pct": 96},
+    {"disk_warn_pct": 95, "disk_crit_pct": 95},
+    {"disk_warn_pct": 97, "disk_crit_pct": 96},
+])
+def test_bad_thresholds_fall_back_to_the_fleet_pair(bad):
+    """A typo or an impossible pair must not take the disk row off."""
+    assert m.disk_thresholds({"host": "h", **bad}) == (m.DISK_WARN_PCT, m.DISK_CRIT_PCT)
+
+
+def test_config_validates_disk_thresholds():
+    ok = {"servers": {"A": {"host": "h", "user": "u", "disk_warn_pct": 90}}}
+    assert config_api.validate_config(ok) == []
+    ok_pair = {"servers": {"A": {"host": "h", "user": "u",
+                                 "disk_warn_pct": 90, "disk_crit_pct": 97}}}
+    assert config_api.validate_config(ok_pair) == []
+    bad_str = {"servers": {"A": {"host": "h", "user": "u", "disk_warn_pct": "90"}}}
+    assert config_api.validate_config(bad_str) == [
+        "A: disk_warn_pct must be a whole percent from 1 to 99"]
+    bad_bool = {"servers": {"A": {"host": "h", "user": "u", "disk_crit_pct": True}}}
+    assert config_api.validate_config(bad_bool) == [
+        "A: disk_crit_pct must be a whole percent from 1 to 99"]
+    order = {"servers": {"A": {"host": "h", "user": "u", "disk_warn_pct": 96}}}
+    assert config_api.validate_config(order) == ["A: disk_warn_pct must be below disk_crit_pct"]
+    order2 = {"servers": {"A": {"host": "h", "user": "u",
+                                "disk_warn_pct": 90, "disk_crit_pct": 90}}}
+    assert config_api.validate_config(order2) == ["A: disk_warn_pct must be below disk_crit_pct"]
+
+
 def test_disk_row_is_on_by_default():
     assert m.disk_check_enabled({"host": "h"}) is True
     assert m.DISK_CHECK_NAME in m.configured_services({"host": "h"})

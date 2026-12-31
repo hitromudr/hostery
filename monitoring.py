@@ -199,11 +199,16 @@ _last_check_time = None
 _next_check_time = None
 
 # In-process cache of the /api/monitoring/status `servers` block. The 24h
-# aggregates fold every check row of every server in Python (~2.8 s CPU on
-# ai); while a check cycle's paramiko threads compete for the GIL the same
+# aggregates fold every check row of every server in Python (~1.7 s CPU on
+# s8); while a check cycle's paramiko threads compete for the GIL the same
 # call stretched to 17+ s (qa measurements 2026-12-21), tripping probe
-# timeouts. The block only changes when a cycle commits or config changes,
-# so it is reused until invalidated (invalidate_status_cache).
+# timeouts. The block only changes when a cycle commits or config changes.
+# After a cycle the scheduler refreshes it in its own thread
+# (refresh_status_cache) instead of dropping it: a probe then never computes
+# the block on the request path — 31.12.2026 the first status request after a
+# cycle took 53-111 s under host load and hit the 25 s probe timeout.
+# Invalidating (invalidate_status_cache) stays for purges, mutes and manual
+# history deletes.
 _STATUS_CACHE_LOCK = threading.RLock()
 _status_cache = {"key": None, "servers": None}
 _status_generation = 0
@@ -265,13 +270,14 @@ def init_db():
     conn.close()
 
 
-def prune_old_checks(days):
+def prune_old_checks(days, invalidate=True):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     conn = get_db()
     conn.execute("DELETE FROM checks WHERE timestamp < ?", (cutoff,))
     conn.commit()
     conn.close()
-    invalidate_status_cache()
+    if invalidate:
+        invalidate_status_cache()
 
 
 # --- Config ---
@@ -1407,11 +1413,12 @@ def run_check_cycle():
 
     close_orphaned_incidents(conn, config, timestamp)
     conn.commit()
-    invalidate_status_cache()
 
-    # Prune old data
+    # Prune old data. The status cache is not invalidated here: it is
+    # refreshed below, in this thread, so a request never computes the 24h
+    # block on its own path.
     retention = config.get("retention_days", 90)
-    prune_old_checks(retention)
+    prune_old_checks(retention, invalidate=False)
 
     conn.close()
 
@@ -1423,6 +1430,16 @@ def run_check_cycle():
     ).isoformat()
 
     logger.info(f"Check cycle completed at {timestamp}")
+
+    # Refresh the status block here, in the scheduler thread, instead of
+    # leaving it to the next HTTP request: after a cycle a probe paid the
+    # full 24h fold under host load and timed out at 25 s (31.12.2026).
+    # While the new block is computed, requests keep receiving the previous
+    # one (a few minutes older; last_check/next_check stay live).
+    try:
+        refresh_status_cache(load_config())
+    except Exception as e:
+        logger.error(f"Status cache refresh failed: {e}")
 
 
 # --- Background Scheduler ---
@@ -1674,14 +1691,32 @@ def migrate_direct_v4_checks(conn, config):
 def invalidate_status_cache():
     """Drop the cached /api/monitoring/status `servers` block.
 
-    Call after every commit that touches `checks` or `incidents`; config
-    rewrites invalidate by themselves through the config hash in the key.
+    For purges, mutes and manual history deletes; the scheduled check cycle
+    uses refresh_status_cache instead so the block is never missing for a
+    request. Config rewrites invalidate by themselves through the config
+    hash in the key.
     """
     global _status_generation
     with _STATUS_CACHE_LOCK:
         _status_generation += 1
         _status_cache["key"] = None
         _status_cache["servers"] = None
+
+
+def refresh_status_cache(config):
+    """Recompute the `servers` block and publish it atomically.
+
+    Runs in the scheduler thread right after a check cycle. The compute
+    happens outside the cache lock and without clearing the previous block:
+    a request that arrives meanwhile keeps being served the previous block
+    instead of blocking on the lock or recomputing under load.
+    """
+    global _status_generation
+    servers = _compute_status_servers(config)
+    with _STATUS_CACHE_LOCK:
+        _status_generation += 1
+        _status_cache["key"] = _status_cache_key(config)
+        _status_cache["servers"] = servers
 
 
 def _status_cache_key(config):

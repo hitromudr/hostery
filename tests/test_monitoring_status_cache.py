@@ -8,6 +8,8 @@ timeouts. The `servers` block is cached per data generation / DB / config;
 """
 
 from flask import Flask
+import threading
+import time
 
 import monitoring as m
 
@@ -112,3 +114,67 @@ def test_purge_drops_the_cached_block(tmp_path, monkeypatch):
         m.monitoring_purge()
 
     assert _status()["servers"]["NODE"]["services"]["ssh"]["status"] == "unknown"
+
+
+def test_check_cycle_warms_the_cache_off_the_request_path(tmp_path, monkeypatch):
+    """After a cycle the next status request must not compute the 24h block.
+
+    31.12.2026 the first request after a cycle paid the full fold on the
+    request path under host load (53-111 s) and hit the 25 s probe timeout.
+    The cycle now refreshes the cache in the scheduler thread.
+    """
+    _setup(tmp_path, monkeypatch)
+    calls = []
+    real = m._compute_status_servers
+
+    def counting(config):
+        calls.append(config)
+        return real(config)
+
+    monkeypatch.setattr(m, "_compute_status_servers", counting)
+    monkeypatch.setattr(
+        m, "check_server", lambda name, cfg, conf: [("ssh", "ok", None, 5)]
+    )
+    m.run_check_cycle()
+    assert len(calls) == 1, "the cycle itself must refresh the cached block"
+
+    assert _status()["servers"]["NODE"]["services"]["ssh"]["status"] == "ok"
+    assert len(calls) == 1, "status request recomputed the block the cycle warmed"
+
+
+def test_refresh_keeps_serving_previous_block_until_published(tmp_path, monkeypatch):
+    """While a refresh computes, requests get the previous block at once."""
+    _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        m, "check_server", lambda name, cfg, conf: [("ssh", "ok", None, 5)]
+    )
+    m.run_check_cycle()
+    assert _status()["servers"]["NODE"]["services"]["ssh"]["status"] == "ok"
+
+    started = threading.Event()
+    release = threading.Event()
+    real = m._compute_status_servers
+    calls = []
+
+    def slow(config):
+        calls.append(config)
+        started.set()
+        release.wait(5)
+        return real(config)
+
+    monkeypatch.setattr(m, "_compute_status_servers", slow)
+    t = threading.Thread(target=m.refresh_status_cache, args=(m.load_config(),))
+    t.start()
+    assert started.wait(5), "refresh never started computing"
+
+    t0 = time.monotonic()
+    payload = _status()
+    elapsed = time.monotonic() - t0
+    assert payload["servers"]["NODE"]["services"]["ssh"]["status"] == "ok"
+    assert elapsed < 1.0, f"request waited {elapsed:.2f} s for the refresh"
+    assert len(calls) == 1, "request recomputed instead of serving the previous block"
+
+    release.set()
+    t.join(5)
+    assert not t.is_alive()
+
